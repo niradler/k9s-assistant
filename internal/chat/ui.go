@@ -14,6 +14,7 @@ import (
 	"github.com/derailed/k9s/internal/slogs"
 	"github.com/derailed/tcell/v2"
 	"github.com/derailed/tview"
+	"github.com/openai/openai-go/v2"
 )
 
 // ChatUI represents the chat user interface.
@@ -57,7 +58,7 @@ func NewChatUI(p provider.LLMProvider, ctx *model.K9sContext) *ChatUI {
 	flex.SetTitle(" 🤖 K9s Chat Assistant ")
 	flex.SetTitleAlign(tview.AlignLeft)
 
-	chatModel := model.NewChatModel(p, ctx)
+	chatModel := model.NewChatModel()
 
 	ui := &ChatUI{
 		Flex:       flex,
@@ -145,22 +146,13 @@ func (ui *ChatUI) GetInputField() *tview.InputField {
 // UpdateContext updates the k9s context.
 func (ui *ChatUI) UpdateContext(ctx *model.K9sContext) {
 	ui.k9sContext = ctx
-	ui.chatModel.UpdateK9sContext(ctx)
 	ui.refreshDisplay()
 }
 
 // refreshDisplay updates the entire chat display.
 func (ui *ChatUI) refreshDisplay() {
-	header := ui.chatModel.RenderHeader()
-	messages := ui.chatModel.RenderMessages()
+	content := "🤖 Chat ready to help with Kubernetes!"
 
-	// Combine header and messages
-	content := header
-	if messages != "" {
-		content += "\n\n" + messages
-	}
-
-	// Add loading indicator if sending
 	if ui.sending {
 		content += "\n\n[yellow]🤖 Assistant:[white] [blink]◐ Thinking...[white]"
 	}
@@ -197,7 +189,7 @@ func (ui *ChatUI) SendMessage(text string) {
 	}
 
 	// Add user message
-	ui.chatModel.AddMessage(model.MessageTypeUser, text)
+	ui.textView.SetText(ui.textView.GetText(true) + "\n\n👤 You: " + text)
 	ui.sending = true
 	ui.refreshDisplay()
 
@@ -212,30 +204,26 @@ func (ui *ChatUI) fetchLLMResponse(userMessage string) {
 		ui.refreshDisplay()
 	}()
 
-	// Prepare messages including system context
-	messages := []provider.Message{
-		{Role: "system", Content: ui.k9sContext.GetSystemContext()},
-		{Role: "user", Content: userMessage},
-	}
+	params := openai.ChatCompletionNewParams{}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	resp, err := ui.provider.SendMessage(ctx, messages, nil)
+	resp, err := ui.provider.CreateChatCompletion(ctx, params)
 	if err != nil {
-		ui.chatModel.SetError(err)
+		ui.textView.SetText(ui.textView.GetText(true) + "\n\n❌ Error: " + err.Error())
 		slog.Error("LLM response failed", slogs.Error, err)
 		return
 	}
 
-	ui.chatModel.AddMessage(model.MessageTypeAssistant, resp.Content)
-	ui.chatModel.SetError(nil)
+	if len(resp.Choices) > 0 {
+		ui.textView.SetText(ui.textView.GetText(true) + "\n\n🤖 Assistant: " + resp.Choices[0].Message.Content)
+	}
 }
 
 // ClearChat clears all messages.
 func (ui *ChatUI) ClearChat() {
-	ui.chatModel.ClearMessages()
-	ui.refreshDisplay()
+	ui.textView.SetText("🤖 Chat cleared. Ready to help!")
 }
 
 // ClearInput clears the input field (for external use).

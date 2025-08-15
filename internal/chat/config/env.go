@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/derailed/k9s/internal/chat/provider"
+	"github.com/derailed/k9s/internal/chat/tool"
+	"github.com/derailed/k9s/internal/view"
 )
 
 const (
@@ -22,56 +24,63 @@ const (
 )
 
 // LoadFromEnv loads configuration from environment variables.
-func LoadFromEnv() *provider.ProviderConfig {
+func LoadFromEnv(app *view.App, context provider.K9sContext) *provider.ProviderConfig {
 	config := &provider.ProviderConfig{
-		APIKey:  os.Getenv(EnvOpenAIAPIKey),
-		BaseURL: os.Getenv(EnvOpenAIBaseURL),
-		Model:   getEnvOrDefault(EnvChatModel, "gpt-4"),
-		Options: &provider.Options{},
-	}
-
-	// Parse temperature
-	if tempStr := os.Getenv(EnvChatTemperature); tempStr != "" {
-		if temp, err := strconv.ParseFloat(tempStr, 64); err == nil && temp >= 0 && temp <= 2 {
-			config.Options.Temperature = temp
-		}
-	}
-	if config.Options.Temperature == 0 {
-		config.Options.Temperature = 0.7
-	}
-
-	// Parse max tokens
-	if tokensStr := os.Getenv(EnvChatMaxTokens); tokensStr != "" {
-		if tokens, err := strconv.Atoi(tokensStr); err == nil && tokens > 0 {
-			config.Options.MaxTokens = tokens
-		}
-	}
-	if config.Options.MaxTokens == 0 {
-		config.Options.MaxTokens = 2048
-	}
-
-	// Parse timeout
-	if timeoutStr := os.Getenv(EnvChatTimeout); timeoutStr != "" {
-		if timeout, err := time.ParseDuration(timeoutStr); err == nil {
-			config.Options.Timeout = timeout
-		}
-	}
-	if config.Options.Timeout == 0 {
-		config.Options.Timeout = 30 * time.Second
+		APIKey:   os.Getenv(EnvOpenAIAPIKey),
+		BaseURL:  os.Getenv(EnvOpenAIBaseURL),
+		Model:    getEnvOrDefault(EnvChatModel, "gpt-4"),
+		Timeout:  parseDuration(EnvChatTimeout, 30*time.Second),
+		Executor: tool.NewKubectlExecutor(app),
+		Context:  context,
 	}
 
 	return config
 }
 
-// IsConfigured checks if the minimum required configuration is present.
-func IsConfigured() bool {
+// IsOpenAIConfigured checks if OpenAI API key is available.
+func IsOpenAIConfigured() bool {
 	return os.Getenv(EnvOpenAIAPIKey) != ""
+}
+
+// ShouldUseMockProvider determines if mock provider should be used.
+func ShouldUseMockProvider() bool {
+	return !IsOpenAIConfigured()
 }
 
 // getEnvOrDefault returns the environment variable value or a default.
 func getEnvOrDefault(key, defaultValue string) string {
 	if value := os.Getenv(key); value != "" {
 		return value
+	}
+	return defaultValue
+}
+
+// parseDuration parses a duration from environment variable or returns default.
+func parseDuration(key string, defaultValue time.Duration) time.Duration {
+	if durationStr := os.Getenv(key); durationStr != "" {
+		if duration, err := time.ParseDuration(durationStr); err == nil {
+			return duration
+		}
+	}
+	return defaultValue
+}
+
+// parseFloat parses a float from environment variable or returns default.
+func parseFloat(key string, defaultValue float64) float64 {
+	if floatStr := os.Getenv(key); floatStr != "" {
+		if value, err := strconv.ParseFloat(floatStr, 64); err == nil {
+			return value
+		}
+	}
+	return defaultValue
+}
+
+// parseInt parses an int from environment variable or returns default.
+func parseInt(key string, defaultValue int) int {
+	if intStr := os.Getenv(key); intStr != "" {
+		if value, err := strconv.Atoi(intStr); err == nil {
+			return value
+		}
 	}
 	return defaultValue
 }

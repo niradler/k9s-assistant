@@ -6,15 +6,13 @@ package model
 import (
 	"sync"
 	"time"
-
-	"github.com/derailed/k9s/internal/chat/provider"
 )
 
 // ChatState manages the persistent state of the chat feature.
 type ChatState struct {
 	mx          sync.RWMutex
 	messages    []*ChatMessage
-	provider    provider.LLMProvider
+	provider    interface{}
 	k9sContext  *K9sContext
 	config      *ChatConfig
 	visible     bool
@@ -47,7 +45,7 @@ func DefaultChatConfig() *ChatConfig {
 func NewChatState() *ChatState {
 	return &ChatState{
 		messages:   make([]*ChatMessage, 0),
-		k9sContext: NewK9sContext(),
+		k9sContext: NewK9sContext(nil),
 		config:     DefaultChatConfig(),
 		visible:    false,
 	}
@@ -82,14 +80,14 @@ func (s *ChatState) SetInitialized(initialized bool) {
 }
 
 // GetProvider returns the current LLM provider.
-func (s *ChatState) GetProvider() provider.LLMProvider {
+func (s *ChatState) GetProvider() interface{} {
 	s.mx.RLock()
 	defer s.mx.RUnlock()
 	return s.provider
 }
 
 // SetProvider sets the LLM provider.
-func (s *ChatState) SetProvider(p provider.LLMProvider) {
+func (s *ChatState) SetProvider(p interface{}) {
 	s.mx.Lock()
 	defer s.mx.Unlock()
 	s.provider = p

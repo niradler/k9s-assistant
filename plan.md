@@ -412,55 +412,83 @@ func (k *KubectlExecutor) RequestApproval(command string, callback func(bool)) {
 
 ### Two Provider Implementation
 
-#### 1. OpenAI Provider (Production)
+#### 1. OpenAI Provider (Production) - Using Official Library
+
+**Uses Official OpenAI Go Library**: [github.com/openai/openai-go](https://github.com/openai/openai-go)
+
 ```go
 // internal/chat/provider/openai.go
 type OpenAIProvider struct {
-    client      *openai.Client
-    kubectlTool *tool.KubectlExecutor
-    context     *model.K9sContext
+    client   *openai.Client           // Official openai-go client
+    executor ToolExecutor            // k9s kubectl executor
+    context  K9sContext              // k9s state provider
+    model    string
 }
 
-func (p *OpenAIProvider) SendMessage(ctx context.Context, messages []Message, opts *Options) (*Response, error) {
+// Unified interface using official openai-go types
+func (p *OpenAIProvider) CreateChatCompletion(ctx context.Context, req ChatCompletionRequest) (*ChatCompletionResponse, error) {
     // Update k9s context before each request
     p.context.UpdateFromApp()
     
-    // Define single kubectl tool for LLM
-    tools := []openai.Tool{{
-        Type: openai.ToolTypeFunction,
-        Function: &openai.FunctionDefinition{
-            Name:        "execute_kubectl",
-            Description: "Execute kubectl commands in current k9s context",
-            Parameters: map[string]interface{}{
-                "type": "object",
-                "properties": map[string]interface{}{
-                    "command": map[string]interface{}{
-                        "type":        "string",
-                        "description": "kubectl command (without 'kubectl' prefix). Examples: 'get pods', 'describe pod my-pod'",
-                    },
-                },
-                "required": []string{"command"},
-            },
-        },
-    }}
-    
-    req := openai.ChatCompletionRequest{
-        Model:    opts.Model,
-        Messages: p.buildMessages(messages),
-        Tools:    tools,
+    // Add system message with k9s context
+    messages := req.Messages
+    if p.context != nil {
+        systemMsg := openai.ChatCompletionMessage{
+            Role:    openai.ChatCompletionMessageRoleSystem,
+            Content: openai.String(p.context.GetSystemPrompt()),
+        }
+        messages = append([]openai.ChatCompletionMessage{systemMsg}, messages...)
     }
     
-    resp, err := p.client.CreateChatCompletion(ctx, req)
+    // Build request using official openai-go types
+    params := openai.ChatCompletionNewParams{
+        Model:    openai.String(req.Model),
+        Messages: openai.F(messages),
+    }
+    
+    // Add kubectl tool if executor available
+    if p.executor != nil {
+        kubectlTool := openai.ChatCompletionToolParam{
+            Type: openai.F(openai.ChatCompletionToolTypeFunction),
+            Function: openai.F(openai.FunctionDefinitionParam{
+                Name:        openai.String("execute_kubectl"),
+                Description: openai.String("Execute kubectl commands in current k9s context"),
+                Parameters: openai.F(openai.FunctionParameters{
+                    "type": "object",
+                    "properties": map[string]interface{}{
+                        "command": map[string]interface{}{
+                            "type":        "string",
+                            "description": "kubectl command (without 'kubectl' prefix)",
+                        },
+                    },
+                    "required": []string{"command"},
+                }),
+            }),
+        }
+        params.Tools = openai.F([]openai.ChatCompletionToolParam{kubectlTool})
+        params.ToolChoice = openai.String("auto")
+    }
+    
+    // Use official library
+    resp, err := p.client.Chat.Completions.New(ctx, params)
     if err != nil {
         return nil, err
     }
     
-    // Handle tool calls
-    if len(resp.Choices[0].Message.ToolCalls) > 0 {
-        return p.handleKubectlCall(resp.Choices[0].Message.ToolCalls[0])
+    // Handle tool calls with k9s integration
+    if len(resp.Choices) > 0 && len(resp.Choices[0].Message.ToolCalls) > 0 {
+        return p.handleToolCall(ctx, resp, resp.Choices[0].Message.ToolCalls[0])
     }
     
-    return &Response{Content: resp.Choices[0].Message.Content}, nil
+    // Return unified response format
+    return &ChatCompletionResponse{
+        ID:      resp.ID,
+        Object:  resp.Object, 
+        Created: resp.Created,
+        Model:   resp.Model,
+        Choices: resp.Choices,
+        Usage:   resp.Usage,
+    }, nil
 }
 
 func (p *OpenAIProvider) handleKubectlCall(toolCall openai.ToolCall) (*Response, error) {
@@ -491,44 +519,83 @@ func (p *OpenAIProvider) handleKubectlCall(toolCall openai.ToolCall) (*Response,
 }
 ```
 
-#### 2. Demo Mock Provider (Comprehensive Demo)
+#### 2. Mock Provider (Comprehensive Demo) - Same Interface
 
-**Enhanced mock provider that demonstrates all features:**
+**Uses identical interface as OpenAI provider for consistency:**
 
 ```go
-// internal/chat/provider/demo.go - Comprehensive demo provider
-type DemoProvider struct {
-    kubectlTool   *tool.KubectlExecutor
-    context       *model.K9sContext
-    demoStep      int
-    simulatedPod  string
+// internal/chat/provider/mock.go - Enhanced demo provider  
+type MockProvider struct {
+    configured bool
+    executor   ToolExecutor         // Same k9s kubectl executor
+    context    K9sContext           // Same k9s state provider
+    callCount  int
 }
 
-func NewDemoProvider(app *view.App, context *model.K9sContext) *DemoProvider {
-    return &DemoProvider{
-        kubectlTool:   tool.NewKubectlExecutor(app),
-        context:       context,
-        demoStep:      0,
-        simulatedPod:  "demo-nginx-" + randomString(6),
+// Same interface as OpenAI provider using official openai-go types
+func (p *MockProvider) CreateChatCompletion(ctx context.Context, req ChatCompletionRequest) (*ChatCompletionResponse, error) {
+    if !p.configured {
+        return nil, fmt.Errorf("mock provider not configured")
     }
-}
 
-func (p *DemoProvider) SendMessage(ctx context.Context, messages []Message, opts *Options) (*Response, error) {
-    p.context.UpdateFromApp()
-    
-    userMsg := messages[len(messages)-1].Content
-    
-    // Demo scenario: Create nginx pod -> explain -> delete pod
-    switch p.demoStep {
-    case 0:
-        return p.handleCreatePodDemo(userMsg)
-    case 1:
-        return p.handleExplainDemo(userMsg)
-    case 2:
-        return p.handleDeleteDemo(userMsg)
-    default:
-        return p.handleGeneralDemo(userMsg)
+    // Update k9s context
+    if p.context != nil {
+        p.context.UpdateFromApp()
     }
+
+    // Extract user message
+    var userMsg string
+    for i := len(req.Messages) - 1; i >= 0; i-- {
+        if req.Messages[i].Role == openai.ChatCompletionMessageRoleUser {
+            if req.Messages[i].Content != nil {
+                userMsg = strings.ToLower(*req.Messages[i].Content)
+            }
+            break
+        }
+    }
+
+    // Generate demo response
+    var content string
+    var shouldUseTool bool
+
+    // Demo workflow: Welcome -> Create Pod -> Explain -> Delete Pod
+    if p.executor != nil && (strings.Contains(userMsg, "create") || 
+        strings.Contains(userMsg, "nginx") || strings.Contains(userMsg, "demo") || 
+        p.callCount == 0) {
+        content, shouldUseTool = p.generateDemoToolResponse(userMsg)
+    } else {
+        content = p.generateContextAwareResponse(userMsg)
+    }
+
+    p.callCount++
+
+    // Return response with optional tool call
+    resp := &ChatCompletionResponse{
+        ID:      fmt.Sprintf("chatcmpl-mock-%d", time.Now().Unix()),
+        Object:  "chat.completion",
+        Created: time.Now().Unix(),
+        Model:   "mock-k9s-assistant",
+        Usage: openai.CompletionUsage{
+            PromptTokens:     int64(len(userMsg) / 4),
+            CompletionTokens: int64(len(content) / 4),
+            TotalTokens:      int64((len(userMsg) + len(content)) / 4),
+        },
+    }
+
+    if shouldUseTool {
+        return p.handleDemoToolCall(ctx, resp, userMsg)
+    }
+
+    resp.Choices = []openai.ChatCompletionChoice{{
+        Index: 0,
+        Message: openai.ChatCompletionMessage{
+            Role:    openai.ChatCompletionMessageRoleAssistant,
+            Content: openai.String(content),
+        },
+        FinishReason: openai.ChatCompletionChoicesFinishReasonStop,
+    }}
+
+    return resp, nil
 }
 
 // Step 1: Create nginx pod and show context awareness
@@ -813,11 +880,13 @@ Be helpful, safe, and leverage the current k9s state.`,
 
 ### Integration Benefits
 
-1. **Maximum k9s Reuse**: Uses existing `runKu()`, `dialog.ShowConfirm()`, app state
-2. **Single Tool Simplicity**: One powerful `execute_kubectl` tool for all operations  
-3. **Native Safety**: Leverages k9s existing approval patterns
-4. **Context Awareness**: Full access to current k9s state and selections
-5. **Demo Ready**: Comprehensive mock provider showcases all features
+1. **Official OpenAI Library**: Uses [github.com/openai/openai-go](https://github.com/openai/openai-go) for production reliability
+2. **Identical Interfaces**: Both OpenAI and Mock providers use same openai-go types for consistency
+3. **Maximum k9s Reuse**: Uses existing `runKu()`, `dialog.ShowConfirm()`, app state
+4. **Single Tool Simplicity**: One powerful `execute_kubectl` tool for all operations  
+5. **Native Safety**: Leverages k9s existing approval patterns
+6. **Context Awareness**: Full access to current k9s state and selections
+7. **Demo Ready**: Comprehensive mock provider showcases all features with same interface
 
 ### Demo Flow Summary
 
@@ -828,6 +897,27 @@ Be helpful, safe, and leverage the current k9s state.`,
 5. **General usage**: Context-aware responses for any kubectl operations
 
 This approach provides maximum flexibility while maintaining safety through k9s native patterns and minimal implementation complexity.
+
+### Dependencies Required
+
+**Add to go.mod:**
+```go
+require (
+    github.com/openai/openai-go/v2 v2.0.2
+)
+```
+
+**Key Package Usage:**
+- `github.com/openai/openai-go/v2` - Official OpenAI Go client
+- `github.com/openai/openai-go/v2/option` - Configuration options  
+- `github.com/openai/openai-go/v2/shared` - Shared types like Model
+
+**Existing k9s Packages Reused:**
+- `internal/view` - For kubectl execution using k9s context and App reference
+- `internal/ui/dialog` - For `ShowConfirm()` approval dialogs
+- `internal/config` - For accessing k9s configuration and state
+
+**Note**: The OpenAI dependency is only needed for the production OpenAI provider. The mock provider works without it and provides a complete demo experience.
 
 ## Future Enhancements
 

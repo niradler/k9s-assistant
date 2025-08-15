@@ -484,4 +484,4 @@ test(chat): add approval system tests
 - Integrate with suggestion system
 - Maintain command history integration
 
-This .cursorrules file ensures consistent development practices and high-quality implementation of the k9s chat feature while maintaining compatibility with existing k9s architecture and patterns.
+DO NOT WRITE COMMENTS IN CODE EVER!!!!

@@ -21,8 +21,41 @@ type K9sContext struct {
 }
 
 // NewK9sContext creates a new k9s context.
-func NewK9sContext() *K9sContext {
+func NewK9sContext(app interface{}) *K9sContext {
 	return &K9sContext{}
+}
+
+// UpdateFromApp updates context from k9s app state (implementing provider.K9sContext interface).
+func (ctx *K9sContext) UpdateFromApp() {
+	// This will be implemented to extract real k9s state
+	// For now, provide some defaults for demo
+	ctx.ClusterName = "demo-cluster"
+	ctx.ContextName = "demo-context"
+	ctx.Namespace = "default"
+	ctx.CurrentView = "pods"
+	ctx.CurrentResource = "v1/pods"
+	ctx.SelectedItem = ""
+}
+
+// GetContextSummary returns a brief context summary (implementing provider.K9sContext interface).
+func (ctx *K9sContext) GetContextSummary() string {
+	var parts []string
+
+	if ctx.ContextName != "" && ctx.ContextName != client.NA {
+		parts = append(parts, ctx.ContextName)
+	}
+	if ctx.Namespace != "" && ctx.Namespace != client.BlankNamespace {
+		parts = append(parts, ctx.Namespace)
+	}
+	if ctx.CurrentResource != "" {
+		parts = append(parts, ctx.CurrentResource)
+	}
+
+	if len(parts) == 0 {
+		return "No context"
+	}
+
+	return strings.Join(parts, " | ")
 }
 
 // Update updates the context with current k9s state.
@@ -83,25 +116,4 @@ func (ctx *K9sContext) GetSystemPrompt() string {
 // GetSystemContext returns the system context for LLM providers.
 func (ctx *K9sContext) GetSystemContext() string {
 	return ctx.GetSystemPrompt()
-}
-
-// GetContextSummary returns a brief summary of the current context.
-func (ctx *K9sContext) GetContextSummary() string {
-	var parts []string
-
-	if ctx.ContextName != "" && ctx.ContextName != client.NA {
-		parts = append(parts, ctx.ContextName)
-	}
-	if ctx.Namespace != "" && ctx.Namespace != client.BlankNamespace {
-		parts = append(parts, ctx.Namespace)
-	}
-	if ctx.CurrentResource != "" {
-		parts = append(parts, ctx.CurrentResource)
-	}
-
-	if len(parts) == 0 {
-		return "No context"
-	}
-
-	return strings.Join(parts, " | ")
 }

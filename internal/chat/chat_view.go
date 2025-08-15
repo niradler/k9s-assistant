@@ -9,10 +9,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/derailed/k9s/internal/chat/provider"
 	"github.com/derailed/k9s/internal/config"
 	"github.com/derailed/k9s/internal/ui"
 	"github.com/derailed/tcell/v2"
 	"github.com/derailed/tview"
+	"github.com/openai/openai-go/v2"
 )
 
 // ChatView represents the main chat interface.
@@ -45,8 +47,12 @@ func NewChatView(app App) *ChatView {
 	cv.setupLayout()
 	cv.bindKeys()
 
-	// Initialize mock provider
-	cv.provider = NewMockProvider(app)
+
+	if llmProvider, err := provider.CreateProvider(); err == nil {
+		cv.provider = &newProviderAdapter{llmProvider: llmProvider}
+	} else {
+		cv.provider = &simpleProvider{}
+	}
 
 	return cv
 }
@@ -293,4 +299,34 @@ func (cv *ChatView) getK9sContext() K9sContext {
 	}
 
 	return ctx
+}
+
+
+type newProviderAdapter struct {
+	llmProvider provider.LLMProvider
+}
+
+func (a *newProviderAdapter) GetResponse(message string, k9sContext K9sContext) (string, error) {
+
+	params := openai.ChatCompletionNewParams{}
+
+
+	ctx := context.Background()
+	resp, err := a.llmProvider.CreateChatCompletion(ctx, params)
+	if err != nil {
+		return "", fmt.Errorf("provider error: %w", err)
+	}
+
+	if len(resp.Choices) == 0 {
+		return "No response from provider", nil
+	}
+
+	return resp.Choices[0].Message.Content, nil
+}
+
+
+type simpleProvider struct{}
+
+func (s *simpleProvider) GetResponse(message string, context K9sContext) (string, error) {
+	return "🤖 Chat system initializing...\n\nI'll be able to help you with Kubernetes tasks soon!", nil
 }

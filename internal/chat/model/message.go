@@ -5,8 +5,6 @@ package model
 
 import (
 	"time"
-
-	"github.com/derailed/k9s/internal/chat/provider"
 )
 
 // MessageType represents the type of a chat message.
@@ -41,7 +39,7 @@ type ChatMessage struct {
 	Type      MessageType
 	Content   string
 	Timestamp time.Time
-	Usage     *provider.UsageInfo
+	Usage     *UsageInfo
 	Commands  []DetectedCommand
 }
 
@@ -100,12 +98,11 @@ func NewChatMessage(msgType MessageType, content string) *ChatMessage {
 	}
 }
 
-// ToProviderMessage converts a ChatMessage to a provider.Message.
-func (m *ChatMessage) ToProviderMessage() provider.Message {
-	return provider.Message{
-		Role:    m.Type.String(),
-		Content: m.Content,
-	}
+// UsageInfo represents usage information for a message.
+type UsageInfo struct {
+	PromptTokens     int
+	CompletionTokens int
+	TotalTokens      int
 }
 
 // generateMessageID generates a unique message ID.
