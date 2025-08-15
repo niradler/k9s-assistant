@@ -11,6 +11,8 @@ import (
 	"github.com/derailed/k9s/internal/model"
 	"github.com/derailed/k9s/internal/ui"
 	"github.com/derailed/k9s/internal/view/cmd"
+	"github.com/derailed/k9s/internal/watch"
+	"github.com/derailed/tview"
 )
 
 const (
@@ -137,3 +139,21 @@ type MetaViewer struct {
 
 // MetaViewers represents a collection of meta viewers.
 type MetaViewers map[*client.GVR]MetaViewer
+
+type App struct {
+	version string
+	*ui.App
+	Content        *PageStack
+	command        *Command
+	factory        *watch.Factory
+	cancelFn       context.CancelFunc
+	clusterModel   *model.ClusterInfo
+	cmdHistory     *model.History
+	filterHistory  *model.History
+	conRetry       int32
+	showHeader     bool
+	showLogo       bool
+	showCrumbs     bool
+	chatComponent  model.Component
+	flashComponent tview.Primitive
+}

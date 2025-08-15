@@ -20,6 +20,7 @@ import (
 
 	"github.com/cenkalti/backoff/v4"
 	"github.com/derailed/k9s/internal"
+	"github.com/derailed/k9s/internal/chat"
 	"github.com/derailed/k9s/internal/client"
 	"github.com/derailed/k9s/internal/config"
 	"github.com/derailed/k9s/internal/model"
@@ -42,23 +43,6 @@ const (
 	clusterInfoWidth = 50
 	clusterInfoPad   = 15
 )
-
-// App represents an application view.
-type App struct {
-	version string
-	*ui.App
-	Content       *PageStack
-	command       *Command
-	factory       *watch.Factory
-	cancelFn      context.CancelFunc
-	clusterModel  *model.ClusterInfo
-	cmdHistory    *model.History
-	filterHistory *model.History
-	conRetry      int32
-	showHeader    bool
-	showLogo      bool
-	showCrumbs    bool
-}
 
 // NewApp returns a K9s app instance.
 func NewApp(cfg *config.Config) *App {
@@ -159,18 +143,86 @@ func (a *App) layout(ctx context.Context) {
 	flash := ui.NewFlash(a.App)
 	go flash.Watch(ctx, a.Flash().Channel())
 
-	main := tview.NewFlex().SetDirection(tview.FlexRow)
-	main.AddItem(a.statusIndicator(), 1, 1, false)
-	main.AddItem(a.Content, 0, 10, true)
-	if !a.Config.K9s.IsCrumbsless() {
-		main.AddItem(a.Crumbs(), 1, 1, false)
-	}
-	main.AddItem(flash, 1, 1, false)
+	// Store flash component for rebuilds
+	a.flashComponent = flash
+
+	// Initialize chat component
+	a.initChatComponent()
+
+	// Create the main layout with optional chat panel
+	main := a.buildMainLayout(flash)
 
 	a.Main.AddPage("main", main, true, false)
 	a.toggleHeader(!a.Config.K9s.IsHeadless(), !a.Config.K9s.IsLogoless())
 	if !a.Config.K9s.IsSplashless() {
 		a.Main.AddPage("splash", ui.NewSplash(a.Styles, a.version), true, true)
+	}
+}
+
+func (a *App) buildMainLayout(flash tview.Primitive) tview.Primitive {
+	main := tview.NewFlex().SetDirection(tview.FlexRow)
+	main.AddItem(a.statusIndicator(), 1, 1, false)
+
+	// Content area with optional chat split
+	contentArea := a.buildContentArea()
+	main.AddItem(contentArea, 0, 10, true)
+
+	if !a.Config.K9s.IsCrumbsless() {
+		main.AddItem(a.Crumbs(), 1, 1, false)
+	}
+	main.AddItem(flash, 1, 1, false)
+
+	return main
+}
+
+func (a *App) buildContentArea() tview.Primitive {
+	// Native k9s approach: single main content area
+	// Chat uses stack-based full-screen overlay (like Help, Alias, etc.)
+	return a.Content
+}
+
+func (a *App) initChatComponent() {
+	a.chatComponent = chat.NewChatComponent(a)
+}
+
+// toggleChat is deprecated - use chatCmd for k9s native stack management
+func (a *App) toggleChat() error {
+	return a.chatCmd()
+}
+
+// toggleChatFocus is no longer needed with native stack approach
+// Chat focus is managed automatically by the Content stack
+
+func (a *App) rebuildLayout() {
+	// Get the current main page
+	mainPage, ok := a.Main.GetPrimitive("main").(*tview.Flex)
+	if !ok {
+		slog.Error("Failed to get main page for chat layout rebuild")
+		return
+	}
+
+	// Rebuild the entire layout by clearing and re-adding components
+	mainPage.Clear()
+
+	// Add header if it should be shown (contains cluster info, menu, logo)
+	if a.showHeader {
+		mainPage.AddItem(a.buildHeader(), 7, 1, false)
+	} else {
+		mainPage.AddItem(a.statusIndicator(), 1, 1, false)
+	}
+
+	// Add main content area (with optional chat split)
+	contentArea := a.buildContentArea()
+	mainPage.AddItem(contentArea, 0, 10, true)
+
+	// Add breadcrumb navigation if enabled
+	if !a.Config.K9s.IsCrumbsless() {
+		mainPage.AddItem(a.Crumbs(), 1, 1, false)
+	}
+
+	// Add flash component for status messages
+	if a.flashComponent != nil {
+		mainPage.AddItem(a.flashComponent, 1, 1, false)
 	}
 }
 
@@ -703,6 +755,35 @@ func (a *App) helpCmd(evt *tcell.EventKey) *tcell.EventKey {
 
 	a.Prompt().Deactivate()
 	return nil
+}
+
+// chatCmd toggles the chat panel using k9s native stack management.
+func (a *App) chatCmd() error {
+	// Check if chat is already on top of stack
+	if top := a.Content.Top(); top != nil && top.Name() == "chat" {
+		a.Content.Pop() // Remove chat from stack - menu auto-restores
+		return nil
+	}
+
+	// Add chat to stack - menu auto-updates
+	if err := a.inject(a.chatComponent, false); err != nil {
+		return err
+	}
+
+	// Send welcome message
+	if chatComp, ok := a.chatComponent.(*chat.Component); ok {
+		chatComp.SendWelcomeMessage()
+	}
+
+	return nil
+}
+
+// IsChatFocused returns true if chat is currently on top of stack.
+func (a *App) IsChatFocused() bool {
+	if top := a.Content.Top(); top != nil {
+		return top.Name() == "chat"
+	}
+	return false
 }
 
 // previousCommand returns to the command prior to the current one in the history
