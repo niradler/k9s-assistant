@@ -15,7 +15,7 @@ const (
 	DefaultBaseURL     = "http://localhost:4000"
 	DefaultAPIKey      = "sk-test-123"
 	DefaultTemperature = 0.7
-	DefaultMaxTokens   = 150
+	DefaultMaxTokens   = 8192
 	DefaultTimeout     = 30 * time.Second
 	DefaultMaxHistory  = 50
 )

@@ -6,7 +6,6 @@ package chat
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"reflect"
 	"strings"
@@ -14,7 +13,6 @@ import (
 
 	"github.com/derailed/k9s/internal/chat/provider"
 	"github.com/derailed/k9s/internal/config"
-	"github.com/derailed/k9s/internal/slogs"
 	"github.com/derailed/k9s/internal/ui"
 	"github.com/derailed/tcell/v2"
 	"github.com/derailed/tview"
@@ -265,43 +263,33 @@ func (cv *ChatView) sendMessage(evt *tcell.EventKey) *tcell.EventKey {
 		return nil
 	}
 
-	slog.Info("Chat: Starting message send", slogs.Component, "chat", "message", text)
-
 	// Validate provider exists
 	if cv.provider == nil {
-		slog.Error("Chat: Provider not initialized", slogs.Component, "chat")
 		cv.handleError(fmt.Errorf("chat provider not initialized"))
 		return nil
 	}
-	slog.Info("Chat: Provider validated", slogs.Component, "chat", "provider", cv.provider.Name())
 
 	// Add user message with error handling
 	if err := cv.safeAddUserMessage(text); err != nil {
-		slog.Error("Chat: Failed to add user message", slogs.Component, "chat", slogs.Error, err)
 		cv.handleError(fmt.Errorf("failed to add user message: %w", err))
 		return nil
 	}
-	slog.Info("Chat: User message added", slogs.Component, "chat")
 
 	// Clear input
 	cv.inputField.SetText("")
 
 	// Update status
 	cv.statusBar.SetText("🤔 Thinking...")
-	slog.Info("Chat: Status updated to thinking", slogs.Component, "chat")
 
 	// Get response from provider (async) with comprehensive error handling
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				slog.Error("Chat: Panic in provider call", slogs.Component, "chat", "panic", r)
 				cv.app.QueueUpdateDraw(func() {
 					cv.handleError(fmt.Errorf("panic in provider call: %v", r))
 				})
 			}
 		}()
-
-		slog.Info("Chat: Starting async provider call", slogs.Component, "chat")
 
 		var response string
 		var err error
@@ -309,43 +297,30 @@ func (cv *ChatView) sendMessage(evt *tcell.EventKey) *tcell.EventKey {
 		// Get context safely
 		ctx, ctxErr := cv.safeGetK9sContext()
 		if ctxErr != nil {
-			slog.Error("Chat: Failed to get k9s context", slogs.Component, "chat", slogs.Error, ctxErr)
 			err = fmt.Errorf("failed to get k9s context: %w", ctxErr)
 		} else {
-			slog.Info("Chat: Got k9s context, calling provider", slogs.Component, "chat", "namespace", ctx.CurrentNamespace)
 			// Call provider with timeout
 			response, err = cv.provider.GetResponse(text, ctx)
-			slog.Info("Chat: Provider call completed", slogs.Component, "chat", "hasError", err != nil, "responseLength", len(response))
 		}
 
-		slog.Info("Chat: Queueing UI update", slogs.Component, "chat")
 		cv.app.QueueUpdateDraw(func() {
 			defer func() {
 				if r := recover(); r != nil {
-					slog.Error("Chat: Panic in UI update", slogs.Component, "chat", "panic", r)
 					cv.handleError(fmt.Errorf("panic in UI update: %v", r))
 				}
 			}()
 
-			slog.Info("Chat: Processing UI update", slogs.Component, "chat")
 			if err != nil {
-				slog.Error("Chat: Provider error", slogs.Component, "chat", slogs.Error, err)
 				cv.handleError(err)
 			} else {
-				slog.Info("Chat: Adding bot message", slogs.Component, "chat")
 				if err := cv.safeAddBotMessage(response); err != nil {
-					slog.Error("Chat: Failed to add bot message", slogs.Component, "chat", slogs.Error, err)
 					cv.handleError(fmt.Errorf("failed to add bot message: %w", err))
-				} else {
-					slog.Info("Chat: Bot message added successfully", slogs.Component, "chat")
 				}
 			}
 			cv.statusBar.SetText("Ready • Tab: switch focus • Ctrl+L: clear")
-			slog.Info("Chat: UI update completed", slogs.Component, "chat")
 		})
 	}()
 
-	slog.Info("Chat: Message send initiated", slogs.Component, "chat")
 	return nil
 }
 

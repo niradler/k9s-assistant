@@ -6,9 +6,7 @@ package provider
 import (
 	"context"
 	"fmt"
-	"log/slog"
 
-	"github.com/derailed/k9s/internal/slogs"
 	"github.com/openai/openai-go/v2"
 	"github.com/openai/openai-go/v2/option"
 )
@@ -29,8 +27,6 @@ func NewOpenAIProvider() *OpenAIProvider {
 }
 
 func (p *OpenAIProvider) Configure(config *ProviderConfig) error {
-	slog.Info("OpenAI: Configuring provider", slogs.Component, "openai", "baseURL", config.BaseURL, "model", config.Model)
-
 	p.apiKey = config.APIKey
 	p.baseURL = config.BaseURL
 	p.executor = config.Executor
@@ -46,43 +42,35 @@ func (p *OpenAIProvider) Configure(config *ProviderConfig) error {
 	client := openai.NewClient(opts...)
 	p.client = &client
 	p.configured = true
-
-	slog.Info("OpenAI: Provider configured successfully", slogs.Component, "openai")
 	return nil
 }
 
 func (p *OpenAIProvider) GetResponse(message string, k9sContext K9sContext) (string, error) {
-	slog.Info("OpenAI: Starting GetResponse", slogs.Component, "openai", "configured", p.configured, "message", message)
-
 	if !p.configured {
-		slog.Error("OpenAI: Provider not configured", slogs.Component, "openai")
 		return "", fmt.Errorf("provider not configured")
 	}
 
 	messages := p.buildMessages(message, k9sContext)
-	slog.Info("OpenAI: Built messages", slogs.Component, "openai", "messageCount", len(messages))
 
 	params := openai.ChatCompletionNewParams{
 		Model:     p.model,
 		Messages:  messages,
-		MaxTokens: openai.Int(150),
+		MaxTokens: openai.Int(8192),
 	}
 
-	slog.Info("OpenAI: Making API call", slogs.Component, "openai", "model", p.model, "baseURL", p.baseURL)
 	ctx := context.Background()
 	completion, err := p.client.Chat.Completions.New(ctx, params)
 	if err != nil {
-		slog.Error("OpenAI: API call failed", slogs.Component, "openai", slogs.Error, err)
 		return "", fmt.Errorf("OpenAI API error: %w", err)
 	}
 
 	if len(completion.Choices) == 0 {
-		slog.Error("OpenAI: No choices in response", slogs.Component, "openai")
 		return "", fmt.Errorf("no response from LLM")
 	}
 
-	response := completion.Choices[0].Message.Content
-	slog.Info("OpenAI: API call successful", slogs.Component, "openai", "responseLength", len(response))
+	choice := completion.Choices[0]
+	response := choice.Message.Content
+
 	return response, nil
 }
 
