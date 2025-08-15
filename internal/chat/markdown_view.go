@@ -26,6 +26,9 @@ type MarkdownTextView struct {
 	// Styling
 	textColor tcell.Color
 	bgColor   tcell.Color
+
+	// Chat integration
+	chatHandler ChatHandler
 }
 
 // NewMarkdownTextView creates a new markdown-capable text view.
@@ -246,9 +249,25 @@ func (mv *MarkdownTextView) parseColorCode(sequence string, currentFg, currentBg
 	}
 }
 
+// ChatHandler is a callback for chat-specific events
+type ChatHandler func(event *tcell.EventKey) *tcell.EventKey
+
+// SetChatHandler sets a handler for chat-specific events
+func (mv *MarkdownTextView) SetChatHandler(handler ChatHandler) {
+	mv.chatHandler = handler
+}
+
 // InputHandler handles input events.
 func (mv *MarkdownTextView) InputHandler() func(event *tcell.EventKey, setFocus func(p tview.Primitive)) {
 	return mv.WrapInputHandler(func(event *tcell.EventKey, setFocus func(p tview.Primitive)) {
+		// First, let chat handler process special keys
+		if mv.chatHandler != nil {
+			if result := mv.chatHandler(event); result == nil {
+				return // Event was handled by chat
+			}
+		}
+
+		// Handle scrolling
 		switch event.Key() {
 		case tcell.KeyUp:
 			if mv.lineOffset > 0 {

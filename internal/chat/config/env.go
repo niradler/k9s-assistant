@@ -24,14 +24,12 @@ const (
 )
 
 // LoadFromEnv loads configuration from environment variables.
-func LoadFromEnv(app *view.App, context provider.K9sContext) *provider.ProviderConfig {
+func LoadFromEnv(app *view.App) *provider.ProviderConfig {
 	config := &provider.ProviderConfig{
-		APIKey:   os.Getenv(EnvOpenAIAPIKey),
-		BaseURL:  os.Getenv(EnvOpenAIBaseURL),
-		Model:    getEnvOrDefault(EnvChatModel, "gpt-4"),
-		Timeout:  parseDuration(EnvChatTimeout, 30*time.Second),
+		APIKey:   getEnvOrDefault(EnvOpenAIAPIKey, DefaultAPIKey),
+		BaseURL:  getEnvOrDefault(EnvOpenAIBaseURL, DefaultBaseURL),
+		Model:    getEnvOrDefault(EnvChatModel, DefaultModel),
 		Executor: tool.NewKubectlExecutor(app),
-		Context:  context,
 	}
 
 	return config
@@ -39,12 +37,13 @@ func LoadFromEnv(app *view.App, context provider.K9sContext) *provider.ProviderC
 
 // IsOpenAIConfigured checks if OpenAI API key is available.
 func IsOpenAIConfigured() bool {
-	return os.Getenv(EnvOpenAIAPIKey) != ""
+	apiKey := getEnvOrDefault(EnvOpenAIAPIKey, DefaultAPIKey)
+	return apiKey != ""
 }
 
 // ShouldUseMockProvider determines if mock provider should be used.
 func ShouldUseMockProvider() bool {
-	return !IsOpenAIConfigured()
+	return false
 }
 
 // getEnvOrDefault returns the environment variable value or a default.

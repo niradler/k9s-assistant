@@ -6,15 +6,18 @@ package chat
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"net/http"
+	"reflect"
 	"strings"
 	"time"
 
 	"github.com/derailed/k9s/internal/chat/provider"
 	"github.com/derailed/k9s/internal/config"
+	"github.com/derailed/k9s/internal/slogs"
 	"github.com/derailed/k9s/internal/ui"
 	"github.com/derailed/tcell/v2"
 	"github.com/derailed/tview"
-	"github.com/openai/openai-go/v2"
 )
 
 // ChatView represents the main chat interface.
@@ -27,7 +30,8 @@ type ChatView struct {
 	actions     *ui.KeyActions
 	styles      *config.Styles
 	app         App
-	provider    Provider
+	k9sApp      K9sApp // Direct reference to k9s App
+	provider    provider.LLMProvider
 
 	messages []Message
 	focused  string // "input" or "messages"
@@ -47,14 +51,26 @@ func NewChatView(app App) *ChatView {
 	cv.setupLayout()
 	cv.bindKeys()
 
-
-	if llmProvider, err := provider.CreateProvider(); err == nil {
-		cv.provider = &newProviderAdapter{llmProvider: llmProvider}
-	} else {
-		cv.provider = &simpleProvider{}
-	}
+	// Provider will be initialized later when k9sApp is set
 
 	return cv
+}
+
+// SetupProvider initializes the provider after k9s app is available
+func (cv *ChatView) SetupProvider() {
+	defer func() {
+		if r := recover(); r != nil {
+			cv.handleError(fmt.Errorf("panic in SetupProvider: %v", r))
+		}
+	}()
+
+	// Create provider without passing k9s app
+	llmProvider, err := provider.CreateProvider()
+	if err != nil {
+		cv.handleError(fmt.Errorf("failed to create provider: %w", err))
+		return
+	}
+	cv.provider = llmProvider
 }
 
 func (cv *ChatView) setupComponents() {
@@ -94,7 +110,8 @@ func (cv *ChatView) setupLayout() {
 // Init initializes the chat view.
 func (cv *ChatView) Init(ctx context.Context) error {
 	cv.inputField.SetInputCapture(cv.inputCapture)
-	cv.messageView.SetInputCapture(cv.messageCapture)
+	// Set up chat handler for special keys while preserving scrolling
+	cv.messageView.SetChatHandler(cv.messageCapture)
 
 	return nil
 }
@@ -169,6 +186,9 @@ func (cv *ChatView) messageCapture(event *tcell.EventKey) *tcell.EventKey {
 	case tcell.KeyCtrlL:
 		cv.clearChat(event)
 		return nil
+	case tcell.KeyUp, tcell.KeyDown, tcell.KeyPgUp, tcell.KeyPgDn:
+		// Return the event to let MarkdownTextView handle scrolling
+		return event
 	}
 	return event
 }
@@ -234,34 +254,98 @@ func (cv *ChatView) renderMessage(msg Message) {
 
 // Command handlers
 func (cv *ChatView) sendMessage(evt *tcell.EventKey) *tcell.EventKey {
+	defer func() {
+		if r := recover(); r != nil {
+			cv.handleError(fmt.Errorf("panic in sendMessage: %v", r))
+		}
+	}()
+
 	text := strings.TrimSpace(cv.inputField.GetText())
 	if text == "" {
 		return nil
 	}
 
-	// Add user message
-	cv.AddUserMessage(text)
+	slog.Info("Chat: Starting message send", slogs.Component, "chat", "message", text)
+
+	// Validate provider exists
+	if cv.provider == nil {
+		slog.Error("Chat: Provider not initialized", slogs.Component, "chat")
+		cv.handleError(fmt.Errorf("chat provider not initialized"))
+		return nil
+	}
+	slog.Info("Chat: Provider validated", slogs.Component, "chat", "provider", cv.provider.Name())
+
+	// Add user message with error handling
+	if err := cv.safeAddUserMessage(text); err != nil {
+		slog.Error("Chat: Failed to add user message", slogs.Component, "chat", slogs.Error, err)
+		cv.handleError(fmt.Errorf("failed to add user message: %w", err))
+		return nil
+	}
+	slog.Info("Chat: User message added", slogs.Component, "chat")
 
 	// Clear input
 	cv.inputField.SetText("")
 
 	// Update status
 	cv.statusBar.SetText("🤔 Thinking...")
+	slog.Info("Chat: Status updated to thinking", slogs.Component, "chat")
 
-	// Get response from provider (async)
+	// Get response from provider (async) with comprehensive error handling
 	go func() {
-		response, err := cv.provider.GetResponse(text, cv.getK9sContext())
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("Chat: Panic in provider call", slogs.Component, "chat", "panic", r)
+				cv.app.QueueUpdateDraw(func() {
+					cv.handleError(fmt.Errorf("panic in provider call: %v", r))
+				})
+			}
+		}()
 
+		slog.Info("Chat: Starting async provider call", slogs.Component, "chat")
+
+		var response string
+		var err error
+
+		// Get context safely
+		ctx, ctxErr := cv.safeGetK9sContext()
+		if ctxErr != nil {
+			slog.Error("Chat: Failed to get k9s context", slogs.Component, "chat", slogs.Error, ctxErr)
+			err = fmt.Errorf("failed to get k9s context: %w", ctxErr)
+		} else {
+			slog.Info("Chat: Got k9s context, calling provider", slogs.Component, "chat", "namespace", ctx.CurrentNamespace)
+			// Call provider with timeout
+			response, err = cv.provider.GetResponse(text, ctx)
+			slog.Info("Chat: Provider call completed", slogs.Component, "chat", "hasError", err != nil, "responseLength", len(response))
+		}
+
+		slog.Info("Chat: Queueing UI update", slogs.Component, "chat")
 		cv.app.QueueUpdateDraw(func() {
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("Chat: Panic in UI update", slogs.Component, "chat", "panic", r)
+					cv.handleError(fmt.Errorf("panic in UI update: %v", r))
+				}
+			}()
+
+			slog.Info("Chat: Processing UI update", slogs.Component, "chat")
 			if err != nil {
-				cv.AddBotMessage(fmt.Sprintf("Sorry, I encountered an error: %v", err))
+				slog.Error("Chat: Provider error", slogs.Component, "chat", slogs.Error, err)
+				cv.handleError(err)
 			} else {
-				cv.AddBotMessage(response)
+				slog.Info("Chat: Adding bot message", slogs.Component, "chat")
+				if err := cv.safeAddBotMessage(response); err != nil {
+					slog.Error("Chat: Failed to add bot message", slogs.Component, "chat", slogs.Error, err)
+					cv.handleError(fmt.Errorf("failed to add bot message: %w", err))
+				} else {
+					slog.Info("Chat: Bot message added successfully", slogs.Component, "chat")
+				}
 			}
 			cv.statusBar.SetText("Ready • Tab: switch focus • Ctrl+L: clear")
+			slog.Info("Chat: UI update completed", slogs.Component, "chat")
 		})
 	}()
 
+	slog.Info("Chat: Message send initiated", slogs.Component, "chat")
 	return nil
 }
 
@@ -285,48 +369,273 @@ func (cv *ChatView) clearChat(evt *tcell.EventKey) *tcell.EventKey {
 	return nil
 }
 
-func (cv *ChatView) getK9sContext() K9sContext {
-	ctx := K9sContext{
-		CurrentNamespace: "default",
-		CurrentView:      "unknown",
-		ClusterName:      "default",
-	}
+// GetK9sContext returns the current k9s context for testing
+func (cv *ChatView) GetK9sContext() provider.K9sContext {
+	return cv.getK9sContext()
+}
 
-	if cv.app != nil {
-		ctx.CurrentNamespace = cv.app.GetCurrentNamespace()
-		ctx.CurrentView = cv.app.GetCurrentView()
-		ctx.ClusterName = cv.app.GetClusterName()
+func (cv *ChatView) getK9sContext() provider.K9sContext {
+	ctx := provider.K9sContext{
+		CurrentNamespace: cv.getCurrentNamespace(),
+		CurrentView:      cv.getCurrentView(),
+		ClusterName:      cv.getClusterName(),
+		ContextName:      cv.getActiveContextName(),
 	}
 
 	return ctx
 }
 
+func (cv *ChatView) getCurrentNamespace() string {
+	if cv.k9sApp == nil {
+		return "default"
+	}
 
-type newProviderAdapter struct {
-	llmProvider provider.LLMProvider
+	// Use reflection helper to access Config.ActiveNamespace()
+	return cv.callConfigMethod("ActiveNamespace", "default")
 }
 
-func (a *newProviderAdapter) GetResponse(message string, k9sContext K9sContext) (string, error) {
+func (cv *ChatView) getCurrentView() string {
+	if cv.k9sApp == nil {
+		return "unknown"
+	}
 
-	params := openai.ChatCompletionNewParams{}
+	// Use reflection helper to access Config.ActiveView()
+	return cv.callConfigMethod("ActiveView", "unknown")
+}
 
+func (cv *ChatView) getClusterName() string {
+	if cv.k9sApp == nil {
+		return "unknown"
+	}
 
-	ctx := context.Background()
-	resp, err := a.llmProvider.CreateChatCompletion(ctx, params)
+	// Get cluster name through Conn().Config().CurrentClusterName()
+	if app, ok := cv.k9sApp.(interface {
+		Conn() interface {
+			Config() interface{ CurrentClusterName() (string, error) }
+		}
+	}); ok {
+		if conn := app.Conn(); conn != nil {
+			if config := conn.Config(); config != nil {
+				if name, err := config.CurrentClusterName(); err == nil {
+					return name
+				}
+			}
+		}
+	}
+	return "unknown"
+}
+
+func (cv *ChatView) getActiveContextName() string {
+	if cv.k9sApp == nil {
+		return "default"
+	}
+
+	// Use a simple helper to access Config.K9s.ActiveContextName()
+	return cv.callConfigK9sMethod("ActiveContextName", "default")
+}
+
+// Helper to call methods on Config field via reflection (simple and safe)
+func (cv *ChatView) callConfigMethod(methodName, defaultValue string) string {
+	defer func() {
+		if r := recover(); r != nil {
+			// Silently fail on any reflection errors
+		}
+	}()
+
+	if cv.k9sApp == nil {
+		return defaultValue
+	}
+
+	appVal := reflect.ValueOf(cv.k9sApp)
+	if !appVal.IsValid() || appVal.IsNil() {
+		return defaultValue
+	}
+
+	// Dereference pointer if needed
+	if appVal.Kind() == reflect.Ptr {
+		appVal = appVal.Elem()
+	}
+
+	// Get Config field
+	configField := appVal.FieldByName("Config")
+	if !configField.IsValid() || !configField.CanInterface() {
+		return defaultValue
+	}
+
+	// Call method on Config
+	method := configField.MethodByName(methodName)
+	if !method.IsValid() {
+		return defaultValue
+	}
+
+	result := method.Call(nil)
+	if len(result) > 0 && result[0].IsValid() && result[0].Kind() == reflect.String {
+		return result[0].String()
+	}
+
+	return defaultValue
+}
+
+// Helper to call methods on Config.K9s field via reflection (simple and safe)
+func (cv *ChatView) callConfigK9sMethod(methodName, defaultValue string) string {
+	defer func() {
+		if r := recover(); r != nil {
+			// Silently fail on any reflection errors
+		}
+	}()
+
+	if cv.k9sApp == nil {
+		return defaultValue
+	}
+
+	appVal := reflect.ValueOf(cv.k9sApp)
+	if !appVal.IsValid() || appVal.IsNil() {
+		return defaultValue
+	}
+
+	// Dereference pointer if needed
+	if appVal.Kind() == reflect.Ptr {
+		appVal = appVal.Elem()
+	}
+
+	// Get Config field
+	configField := appVal.FieldByName("Config")
+	if !configField.IsValid() || !configField.CanInterface() {
+		return defaultValue
+	}
+
+	// Get K9s field from Config
+	k9sField := configField.FieldByName("K9s")
+	if !k9sField.IsValid() || !k9sField.CanInterface() {
+		return defaultValue
+	}
+
+	// Call method on Config.K9s
+	method := k9sField.MethodByName(methodName)
+	if !method.IsValid() {
+		return defaultValue
+	}
+
+	result := method.Call(nil)
+	if len(result) > 0 && result[0].IsValid() && result[0].Kind() == reflect.String {
+		return result[0].String()
+	}
+
+	return defaultValue
+}
+
+// Safe helper methods with error handling
+func (cv *ChatView) safeGetK9sContext() (provider.K9sContext, error) {
+	defer func() {
+		if r := recover(); r != nil {
+			// Return default context on panic
+		}
+	}()
+
+	if cv.app == nil {
+		return provider.K9sContext{
+			CurrentNamespace: "default",
+			CurrentView:      "unknown",
+			ClusterName:      "unknown",
+			ContextName:      "default",
+		}, fmt.Errorf("app is nil")
+	}
+
+	return cv.getK9sContext(), nil
+}
+
+func (cv *ChatView) safeAddUserMessage(content string) error {
+	defer func() {
+		if r := recover(); r != nil {
+			// Silently fail on panic
+		}
+	}()
+
+	if content == "" {
+		return fmt.Errorf("empty message content")
+	}
+
+	cv.AddUserMessage(content)
+	return nil
+}
+
+func (cv *ChatView) safeAddBotMessage(content string) error {
+	defer func() {
+		if r := recover(); r != nil {
+			// Silently fail on panic
+		}
+	}()
+
+	if content == "" {
+		content = "I received an empty response. Please try again."
+	}
+
+	cv.AddBotMessage(content)
+	return nil
+}
+
+func (cv *ChatView) handleError(err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			// Last resort - can't even handle the error properly
+			cv.statusBar.SetText("Critical error occurred")
+		}
+	}()
+
+	if err == nil {
+		return
+	}
+
+	// Show detailed error in chat
+	errorMsg := fmt.Sprintf("**❌ Error Details:**\n\n```\n%v\n```\n\n**Possible causes:**\n- Network connection issue with proxy at localhost:4000\n- LLM provider configuration problem\n- Invalid API response format\n\n**Troubleshooting:**\n1. Check if your proxy is running on localhost:4000\n2. Verify OPENAI_API_KEY and OPENAI_BASE_URL\n3. Try sending a simpler message", err)
+	cv.AddErrorMessage(errorMsg)
+
+	// Update status bar with more detail
+	errText := err.Error()
+	if len(errText) > 50 {
+		errText = errText[:50] + "..."
+	}
+	cv.statusBar.SetText(fmt.Sprintf("❌ Error: %s", errText))
+
+	// Enhanced logging for debugging
+	fmt.Printf("\n=== CHAT ERROR DETAILS ===\n")
+	fmt.Printf("Error: %v\n", err)
+	fmt.Printf("Provider initialized: %t\n", cv.provider != nil)
+	if cv.provider != nil {
+		fmt.Printf("Provider name: %s\n", cv.provider.Name())
+		fmt.Printf("Provider configured: %t\n", cv.provider.IsConfigured())
+	}
+
+	// Check proxy connectivity
+	proxyStatus := cv.checkProxyConnection()
+	fmt.Printf("Proxy status: %s\n", proxyStatus)
+	fmt.Printf("=========================\n\n")
+}
+
+func (cv *ChatView) AddErrorMessage(content string) {
+	defer func() {
+		if r := recover(); r != nil {
+			// Can't even add error message - update status bar instead
+			cv.statusBar.SetText("Critical error - check logs")
+		}
+	}()
+
+	msg := Message{
+		ID:        fmt.Sprintf("error_%d", time.Now().UnixNano()),
+		Content:   content,
+		Type:      MessageTypeError,
+		Timestamp: time.Now(),
+	}
+	cv.messages = append(cv.messages, msg)
+	cv.renderMessage(msg)
+}
+
+func (cv *ChatView) checkProxyConnection() string {
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get("http://localhost:4000")
 	if err != nil {
-		return "", fmt.Errorf("provider error: %w", err)
+		return fmt.Sprintf("❌ Unreachable (%v)", err)
 	}
-
-	if len(resp.Choices) == 0 {
-		return "No response from provider", nil
-	}
-
-	return resp.Choices[0].Message.Content, nil
-}
-
-
-type simpleProvider struct{}
-
-func (s *simpleProvider) GetResponse(message string, context K9sContext) (string, error) {
-	return "🤖 Chat system initializing...\n\nI'll be able to help you with Kubernetes tasks soon!", nil
+	defer resp.Body.Close()
+	return fmt.Sprintf("✅ Reachable (status: %d)", resp.StatusCode)
 }

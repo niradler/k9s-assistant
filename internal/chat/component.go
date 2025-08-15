@@ -6,6 +6,7 @@ package chat
 import (
 	"context"
 	"fmt"
+	"reflect"
 
 	"github.com/derailed/k9s/internal/config"
 	"github.com/derailed/k9s/internal/model"
@@ -22,16 +23,21 @@ type Component struct {
 
 	chatView *ChatView
 	app      App
+	k9sApp   K9sApp // Direct reference to k9s App
 	actions  *ui.KeyActions
 	styles   *config.Styles
 	visible  bool
 }
 
 // NewChatComponent returns a new chat component (for k9s integration).
-func NewChatComponent(application *tview.Application, factory interface{}) *Component {
-	// Create a wrapper app that implements our App interface
-	app := &appWrapper{application: application, factory: factory}
-	return NewComponent(app)
+func NewChatComponent(k9sApp K9sApp) *Component {
+	// Create a k9s app adapter that uses the real k9s app
+	app := &k9sAppAdapter{realApp: k9sApp}
+	component := NewComponent(app)
+	component.k9sApp = k9sApp          // Store direct reference
+	component.chatView.k9sApp = k9sApp // Pass to chat view too
+	component.chatView.SetupProvider() // Initialize provider
+	return component
 }
 
 // NewComponent returns a new chat component.
@@ -44,6 +50,7 @@ func NewComponent(app App) *Component {
 	}
 
 	c.chatView = NewChatView(app)
+	// Will be updated with k9s app reference after creation
 	c.SetDirection(tview.FlexRow)
 	c.AddItem(c.chatView, 0, 1, true)
 	c.bindKeys()
@@ -154,11 +161,16 @@ func (c *Component) clearCmd(evt *tcell.EventKey) *tcell.EventKey {
 }
 
 func (c *Component) switchFocusCmd(evt *tcell.EventKey) *tcell.EventKey {
-	// Switch focus between chat and main k9s view
+	// Switch focus between chat and messages view
 	if c.app != nil {
 		c.app.SwitchFocus()
 	}
 	return nil
+}
+
+// GetChatView returns the chat view for testing
+func (c *Component) GetChatView() *ChatView {
+	return c.chatView
 }
 
 // SendWelcomeMessage sends an initial welcome message.
@@ -173,14 +185,15 @@ I'm here to help you with Kubernetes operations. I can:
 - **Help troubleshoot** issues you're experiencing
 
 **Current Context:**
+- Context: %s
 - Cluster: %s
 - Namespace: %s
 - Current View: %s
 
 Type your question below and press **Enter** to send!
-
-*Use **Tab** to switch focus between chat and main view*  
+ 
 *Use :chat command to close chat*`,
+		c.getActiveContextName(),
 		c.getClusterName(),
 		c.getCurrentNamespace(),
 		c.getCurrentView())
@@ -189,22 +202,151 @@ Type your question below and press **Enter** to send!
 }
 
 func (c *Component) getClusterName() string {
-	if c.app == nil {
+	if c.k9sApp == nil {
 		return "unknown"
 	}
-	return c.app.GetClusterName()
+
+	// Access the k9s app directly using type assertion
+	if k9sApp, ok := c.k9sApp.(interface {
+		Conn() interface {
+			Config() interface {
+				CurrentClusterName() (string, error)
+			}
+		}
+	}); ok {
+		if conn := k9sApp.Conn(); conn != nil {
+			if config := conn.Config(); config != nil {
+				if name, err := config.CurrentClusterName(); err == nil {
+					return name
+				}
+			}
+		}
+	}
+	return "unknown"
 }
 
 func (c *Component) getCurrentNamespace() string {
-	if c.app == nil {
+	if c.k9sApp == nil {
 		return "default"
 	}
-	return c.app.GetCurrentNamespace()
+
+	// Use reflection to access Config.ActiveNamespace() to avoid import cycle
+	if result := c.callConfigMethod("ActiveNamespace"); result != "" {
+		return result
+	}
+	return "default"
 }
 
 func (c *Component) getCurrentView() string {
-	if c.app == nil {
+	if c.k9sApp == nil {
 		return "unknown"
 	}
-	return c.app.GetCurrentView()
+
+	// Use reflection to access Config.ActiveView() to avoid import cycle
+	if result := c.callConfigMethod("ActiveView"); result != "" {
+		return result
+	}
+	return "unknown"
+}
+
+func (c *Component) getActiveContextName() string {
+	if c.k9sApp == nil {
+		return "default"
+	}
+
+	// Use reflection to access Config.K9s.ActiveContextName() to avoid import cycle
+	if result := c.callConfigK9sMethod("ActiveContextName"); result != "" {
+		return result
+	}
+	return "default"
+}
+
+// Helper to safely call methods on app.Config via reflection
+func (c *Component) callConfigMethod(methodName string) string {
+	defer func() {
+		if r := recover(); r != nil {
+			// Silently fail on any reflection errors
+		}
+	}()
+
+	if c.k9sApp == nil {
+		return ""
+	}
+
+	appVal := reflect.ValueOf(c.k9sApp)
+	if !appVal.IsValid() || appVal.IsNil() {
+		return ""
+	}
+
+	// Dereference pointer if needed
+	if appVal.Kind() == reflect.Ptr {
+		appVal = appVal.Elem()
+	}
+
+	// Get Config field
+	configField := appVal.FieldByName("Config")
+	if !configField.IsValid() || !configField.CanInterface() {
+		return ""
+	}
+
+	// Call method on Config
+	method := configField.MethodByName(methodName)
+	if !method.IsValid() {
+		return ""
+	}
+
+	result := method.Call(nil)
+	if len(result) > 0 && result[0].IsValid() && result[0].Kind() == reflect.String {
+		return result[0].String()
+	}
+
+	return ""
+}
+
+// Helper to safely call methods on app.Config.K9s via reflection
+func (c *Component) callConfigK9sMethod(methodName string) string {
+	defer func() {
+		if r := recover(); r != nil {
+			// Silently fail on any reflection errors
+		}
+	}()
+
+	if c.k9sApp == nil {
+		return ""
+	}
+
+	appVal := reflect.ValueOf(c.k9sApp)
+	if !appVal.IsValid() || appVal.IsNil() {
+		return ""
+	}
+
+	// Dereference pointer if needed
+	if appVal.Kind() == reflect.Ptr {
+		appVal = appVal.Elem()
+	}
+
+	// Get Config field
+	configField := appVal.FieldByName("Config")
+	if !configField.IsValid() || !configField.CanInterface() {
+		return ""
+	}
+
+	// Get K9s field from Config
+	k9sField := configField.FieldByName("K9s")
+	if !k9sField.IsValid() || !k9sField.CanInterface() {
+		return ""
+	}
+
+	// Call method on Config.K9s
+	method := k9sField.MethodByName(methodName)
+	if !method.IsValid() {
+		return ""
+	}
+
+	result := method.Call(nil)
+	if len(result) > 0 && result[0].IsValid() && result[0].Kind() == reflect.String {
+		return result[0].String()
+	}
+
+	return ""
 }

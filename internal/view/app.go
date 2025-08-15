@@ -44,25 +44,6 @@ const (
 	clusterInfoPad   = 15
 )
 
-// App represents an application view.
-type App struct {
-	version string
-	*ui.App
-	Content        *PageStack
-	command        *Command
-	factory        *watch.Factory
-	cancelFn       context.CancelFunc
-	clusterModel   *model.ClusterInfo
-	cmdHistory     *model.History
-	filterHistory  *model.History
-	conRetry       int32
-	showHeader     bool
-	showLogo       bool
-	showCrumbs     bool
-	chatComponent  model.Component
-	flashComponent tview.Primitive
-}
-
 // NewApp returns a K9s app instance.
 func NewApp(cfg *config.Config) *App {
 	a := App{
@@ -201,7 +182,7 @@ func (a *App) buildContentArea() tview.Primitive {
 }
 
 func (a *App) initChatComponent() {
-	a.chatComponent = chat.NewChatComponent(a.Application, a.factory)
+	a.chatComponent = chat.NewChatComponent(a)
 }
 
 // toggleChat is deprecated - use chatCmd for k9s native stack management

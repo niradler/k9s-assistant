@@ -4,17 +4,14 @@
 package chat
 
 import (
-	"context"
 	"log/slog"
 	"strings"
-	"time"
 
 	"github.com/derailed/k9s/internal/chat/model"
 	"github.com/derailed/k9s/internal/chat/provider"
 	"github.com/derailed/k9s/internal/slogs"
 	"github.com/derailed/tcell/v2"
 	"github.com/derailed/tview"
-	"github.com/openai/openai-go/v2"
 )
 
 // ChatUI represents the chat user interface.
@@ -204,21 +201,14 @@ func (ui *ChatUI) fetchLLMResponse(userMessage string) {
 		ui.refreshDisplay()
 	}()
 
-	params := openai.ChatCompletionNewParams{}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	resp, err := ui.provider.CreateChatCompletion(ctx, params)
+	resp, err := ui.provider.GetResponse(userMessage, provider.K9sContext{})
 	if err != nil {
 		ui.textView.SetText(ui.textView.GetText(true) + "\n\n❌ Error: " + err.Error())
 		slog.Error("LLM response failed", slogs.Error, err)
 		return
 	}
 
-	if len(resp.Choices) > 0 {
-		ui.textView.SetText(ui.textView.GetText(true) + "\n\n🤖 Assistant: " + resp.Choices[0].Message.Content)
-	}
+	ui.textView.SetText(ui.textView.GetText(true) + "\n\n🤖 Assistant: " + resp)
 }
 
 // ClearChat clears all messages.

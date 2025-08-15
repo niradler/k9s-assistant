@@ -485,3 +485,6 @@ test(chat): add approval system tests
 - Maintain command history integration
 
 DO NOT WRITE COMMENTS IN CODE EVER!!!!
+
+do minial k9s code changes, you should mostly reuse the code, 
+most of our code should be in internal/chat folder.

@@ -11,34 +11,35 @@ import (
 
 // Default configuration values
 const (
-	DefaultModel       = "gpt-4"
+	DefaultModel       = "bedrock-claude-3-5-sonnet"
+	DefaultBaseURL     = "http://localhost:4000"
+	DefaultAPIKey      = "sk-test-123"
 	DefaultTemperature = 0.7
-	DefaultMaxTokens   = 2048
+	DefaultMaxTokens   = 150
 	DefaultTimeout     = 30 * time.Second
 	DefaultMaxHistory  = 50
 )
 
-// GetDefaultOptions returns default provider options.
-func GetDefaultOptions() *provider.Options {
-	return &provider.Options{
-		Model:       DefaultModel,
-		Temperature: DefaultTemperature,
-		MaxTokens:   DefaultMaxTokens,
-		Timeout:     DefaultTimeout,
+// GetDefaultConfig returns default provider config.
+func GetDefaultConfig() *provider.ProviderConfig {
+	return &provider.ProviderConfig{
+		Model:   DefaultModel,
+		APIKey:  DefaultAPIKey,
+		BaseURL: DefaultBaseURL,
 	}
 }
 
-// ValidateOptions validates and corrects provider options.
-func ValidateOptions(opts *provider.Options) *provider.Options {
-	if opts == nil {
-		return GetDefaultOptions()
+// ValidateConfig validates and corrects provider config.
+func ValidateConfig(config *provider.ProviderConfig) *provider.ProviderConfig {
+	if config == nil {
+		return GetDefaultConfig()
 	}
 
-	validated := &provider.Options{
-		Model:       opts.Model,
-		Temperature: opts.Temperature,
-		MaxTokens:   opts.MaxTokens,
-		Timeout:     opts.Timeout,
+	validated := &provider.ProviderConfig{
+		Model:    config.Model,
+		APIKey:   config.APIKey,
+		BaseURL:  config.BaseURL,
+		Executor: config.Executor,
 	}
 
 	// Validate model
@@ -46,19 +47,14 @@ func ValidateOptions(opts *provider.Options) *provider.Options {
 		validated.Model = DefaultModel
 	}
 
-	// Validate temperature (0.0 to 2.0)
-	if validated.Temperature < 0 || validated.Temperature > 2 {
-		validated.Temperature = DefaultTemperature
+	// Validate API key
+	if validated.APIKey == "" {
+		validated.APIKey = DefaultAPIKey
 	}
 
-	// Validate max tokens (must be positive)
-	if validated.MaxTokens <= 0 {
-		validated.MaxTokens = DefaultMaxTokens
-	}
-
-	// Validate timeout (must be positive)
-	if validated.Timeout <= 0 {
-		validated.Timeout = DefaultTimeout
+	// Validate Base URL
+	if validated.BaseURL == "" {
+		validated.BaseURL = DefaultBaseURL
 	}
 
 	return validated

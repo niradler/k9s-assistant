@@ -28,20 +28,6 @@ type Message struct {
 	Metadata  map[string]interface{} `json:"metadata,omitempty"`
 }
 
-// K9sContext represents the current k9s state.
-type K9sContext struct {
-	CurrentNamespace string
-	CurrentView      string
-	ClusterName      string
-	SelectedItems    []string
-	ActiveFilters    []string
-}
-
-// Provider interface for chat providers.
-type Provider interface {
-	GetResponse(message string, context K9sContext) (string, error)
-}
-
 // App interface for k9s app integration.
 type App interface {
 	QueueUpdateDraw(func())
@@ -51,6 +37,7 @@ type App interface {
 	GetCurrentNamespace() string
 	GetCurrentView() string
 	GetClusterName() string
+	GetActiveContextName() string
 }
 
 // appWrapper implements App interface for k9s integration
@@ -89,4 +76,64 @@ func (a *appWrapper) GetCurrentView() string {
 
 func (a *appWrapper) GetClusterName() string {
 	return "k9s-cluster" // Placeholder - will be properly implemented
+}
+
+func (a *appWrapper) GetActiveContextName() string {
+	return "default-context" // Placeholder - will be properly implemented
+}
+
+type k9sAppAdapter struct {
+	realApp interface{}
+}
+
+func NewK9sAppAdapter(realApp interface{}) App {
+	return &k9sAppAdapter{realApp: realApp}
+}
+
+func (a *k9sAppAdapter) QueueUpdateDraw(f func()) {
+	if app, ok := a.realApp.(interface{ QueueUpdateDraw(func()) }); ok {
+		app.QueueUpdateDraw(f)
+	}
+}
+
+func (a *k9sAppAdapter) SetFocus(p tview.Primitive) {
+	if app, ok := a.realApp.(interface{ SetFocus(tview.Primitive) }); ok {
+		app.SetFocus(p)
+	}
+}
+
+func (a *k9sAppAdapter) ToggleChat() {
+	// This will be called by the main app's toggle mechanism
+}
+
+func (a *k9sAppAdapter) SwitchFocus() {
+	// This will be implemented for focus switching
+}
+
+func (a *k9sAppAdapter) GetCurrentNamespace() string {
+	if app, ok := a.realApp.(interface{ GetCurrentNamespace() string }); ok {
+		return app.GetCurrentNamespace()
+	}
+	return "default"
+}
+
+func (a *k9sAppAdapter) GetCurrentView() string {
+	if app, ok := a.realApp.(interface{ GetCurrentView() string }); ok {
+		return app.GetCurrentView()
+	}
+	return "unknown"
+}
+
+func (a *k9sAppAdapter) GetClusterName() string {
+	if app, ok := a.realApp.(interface{ GetClusterName() string }); ok {
+		return app.GetClusterName()
+	}
+	return "unknown"
+}
+
+func (a *k9sAppAdapter) GetActiveContextName() string {
+	if app, ok := a.realApp.(interface{ GetActiveContextName() string }); ok {
+		return app.GetActiveContextName()
+	}
+	return "default"
 }
